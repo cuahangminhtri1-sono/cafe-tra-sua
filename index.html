@@ -2914,7 +2914,7 @@ import { getAuth, initializeAuth, indexedDBLocalPersistence, browserLocalPersist
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, doc, addDoc, setDoc, getDoc, getDocs, deleteDoc, onSnapshot, serverTimestamp, writeBatch, increment,
-  query, where, orderBy, limit, collectionGroup }
+  query, where, orderBy, limit, collectionGroup, deleteField, FieldPath }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -2940,7 +2940,7 @@ const db = (function(){
 
 const ADMIN_EMAIL='cuahangminhtri1@gmail.com';
 let TRIAL_DAYS=14;   /* [BV5] số ngày dùng thử = billing/info.ngayThu do app Quản Trị đặt (trống ⇒ 14, y Quản Trị) */
-const APP_VER = "2026-12-10-CF29";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
+const APP_VER = "2026-12-11-CF30";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
 const RENEW_PRICE=10000;
 let BILLING=null, UID=null;
 const ST = window.__TS__;                 // cầu nối lõi (core.js)
@@ -3415,8 +3415,37 @@ function toMap(arr){ const m=new Map(); arr.forEach(x=>{ if(x&&x.id!=null) m.set
 function rebuildHeavy(col){
   const p=_parts[col]||{}; const m=new Map();
   ['extra','win','open'].forEach(k=>{ if(p[k]) p[k].forEach((v,id)=>m.set(id,v)); });
-  ST.state[col]=Array.from(m.values());
-  rebuildShadow(col);
+  applyRemote(col,Array.from(m.values()));   /* [CF30] giữ thay đổi chưa gửi */
+}
+/* [CF30] KHÔNG MẤT THAY ĐỔI CHƯA GỬI. Thay đổi được gom 0,35 giây rồi mới gửi. Trước đây nếu đúng lúc đó máy khác ghi
+   cùng loại dữ liệu (VD màn bếp đổi trạng thái đơn khi thu ngân vừa thu tiền) thì ảnh chụp mới THAY TRỌN dữ liệu trong
+   máy và xoá luôn thay đổi chưa gửi (đơn đã thu tiền, trừ kho, nợ khách biến mất). Nay: bản ghi đang sửa dở giữ bản trong
+   máy; trường cộng dồn (kho, điểm, nợ…) lấy số máy chủ + phần mình vừa đổi; shadow = bản máy chủ để lần gửi sau đúng. */
+function applyRemote(col,rows){
+  if(!_dirty.has(col)){ ST.state[col]=rows; rebuildShadow(col); return; }
+  const prev=_shadow[col]||new Map(); const local=toMap(ST.state[col]||[]); const remote=toMap(rows);
+  const fs=INC_FIELDS[col]||[]; const fix=new Map();
+  local.forEach((it,id)=>{ const pk=prev.get(id); if(pk===snapKey(it)) return;   /* không sửa gì ⇒ lấy bản máy chủ */
+    const r=remote.get(id); let base=null; if(pk){ try{ base=JSON.parse(pk); }catch(e){} }
+    if(r&&base) new Set(Object.keys(r).concat(Object.keys(it))).forEach(f=>{ if(f==='id') return;
+      if(fs.includes(f)){ const a=Number(base[f]), b=Number(it[f]), rv=Number(r[f]);
+        if(isFinite(a)&&isFinite(b)&&isFinite(rv)) it[f]=rv+(b-a); return; }
+      if(JSON.stringify(it[f])===JSON.stringify(base[f])){ if(f in r) it[f]=r[f]; else delete it[f]; } });   /* trường mình không sửa ⇒ lấy máy chủ */
+    fix.set(id, r?snapKey(r):null); remote.set(id,it); });
+  prev.forEach((pk,id)=>{ if(!local.has(id)&&remote.has(id)){ fix.set(id,snapKey(remote.get(id))); remote.delete(id); } });   /* xoá chưa gửi */
+  ST.state[col]=Array.from(remote.values()); rebuildShadow(col);
+  fix.forEach((k,id)=>{ if(k==null) _shadow[col].delete(id); else _shadow[col].set(id,k); });
+}
+function applyRemoteSingle(col,data){
+  if(!_dirty.has(col)){ ST.state[col]=Object.assign(ST.state[col]||{},data); rebuildShadow(col); return; }
+  const obj=ST.state[col]||(ST.state[col]={}); let base={}; try{ const p=(_shadow[col]||new Map()).get('_'); if(p) base=JSON.parse(p)||{}; }catch(e){}
+  const fs=INC_SINGLE[col]||[];
+  Object.keys(data).forEach(k=>{
+    if(fs.includes(k)){ const a=Number(base[k]), b=Number(obj[k]), rv=Number(data[k]);
+      obj[k]=(isFinite(a)&&isFinite(b)&&isFinite(rv))?rv+(b-a):data[k]; return; }
+    if(JSON.stringify(obj[k])===JSON.stringify(base[k])) obj[k]=data[k];   /* mình không sửa trường này ⇒ lấy máy chủ */
+  });
+  _shadow[col]=new Map([['_',snapKey(Object.assign({},base,data))]]);
 }
 
 /* Ghi: field cộng dồn -> increment() để 2 máy không đè nhau */
@@ -3433,8 +3462,8 @@ function incPayload(col,cur,prevObj){
 
 function markDirty(col){ _dirty.add(col); clearTimeout(_saveT); _saveT=setTimeout(flush,350); }
 async function flush(){
-  if(!UID) return; const cols=[..._dirty]; _dirty.clear();
-  for(const col of cols){ try{ await syncCol(col); }catch(e){ console.error('sync',col,e); } }
+  if(!UID) return; const cols=[..._dirty];
+  for(const col of cols){ _dirty.delete(col); try{ await syncCol(col); }catch(e){ console.error('sync',col,e); } }   /* [CF30] */
 }
 /* Rule mới chặn ghi khi HẾT HẠN -> báo cho khách biết, không im lặng nuốt lỗi */
 let _denied=false;
@@ -3461,8 +3490,14 @@ async function syncCol(col){
   const prev=_shadow[col]||new Map();
   cur.forEach((it,id)=>{ const k=snapKey(it); const pk=prev.get(id);
     if(pk!==k){ let prevObj=null; if(pk){ try{prevObj=JSON.parse(pk);}catch(e){} }
-      const payload = prevObj? incPayload(col,it,prevObj) : jclone(it);
-      setDoc(doc(cpath(col),id),payload,{merge:!!prevObj}).catch(wErr); } });
+      if(!prevObj){ setDoc(doc(cpath(col),id),jclone(it),{merge:false}).catch(wErr); return; }
+      /* [CF30] Chỉ gửi TRƯỜNG ĐÃ ĐỔI (mergeFields). Trước đây gửi cả bản ghi ⇒ trường máy khác vừa đổi (VD bếp báo xong món)
+         bị bản cũ trong máy này ghi đè. */
+      const full=incPayload(col,it,prevObj); const pl={}, keys=[];
+      new Set(Object.keys(it).concat(Object.keys(prevObj))).forEach(f=>{
+        if(JSON.stringify(it[f])===JSON.stringify(prevObj[f])) return;
+        pl[f]=(it[f]!==undefined && f in full)?full[f]:deleteField(); keys.push(new FieldPath(f)); });
+      if(keys.length) setDoc(doc(cpath(col),id),pl,{mergeFields:keys}).catch(wErr); } });
   prev.forEach((_,id)=>{ if(!cur.has(id)){ deleteDoc(doc(cpath(col),id)).catch(wErr); } });
   const ns=new Map(); cur.forEach((it,id)=>ns.set(id,snapKey(it))); _shadow[col]=ns;
 }
@@ -3563,7 +3598,7 @@ function attachListeners(){
   detachAll();
   SINGLE.forEach(col=>{ const un=onSnapshot(dpathSingle(col),snap=>{
     if(snap.metadata.hasPendingWrites) return;
-    if(snap.exists()){ ST.state[col]=Object.assign(ST.state[col]||{},snap.data()); rebuildShadow(col); if(_ready) reboot(); }
+    if(snap.exists()){ applyRemoteSingle(col,snap.data()); if(_ready) reboot(); }   /* [CF30] */
   },e=>bv4LoiNghe(e,'snap',col)); _unsubs.push(un); });
 
   LIGHT.forEach(col=>{ const un=onSnapshot(cpath(col),snap=>{
@@ -3577,7 +3612,7 @@ function attachListeners(){
       const cur=(ST.state&&ST.state.staff)||[];
       if(cur.length){ _shadow['staff']=new Map(); try{ markDirty('staff'); }catch(e){} return; }
     }
-    ST.state[col]=rows; rebuildShadow(col); if(_ready) reboot();
+    applyRemote(col,rows); if(_ready) reboot();   /* [CF30] */
   },e=>bv4LoiNghe(e,'snap',col)); _unsubs.push(un); });
 
   /* Kho nặng: chỉ nghe realtime trong cửa sổ + bản ghi còn mở -> rẻ mà vẫn đồng bộ tức thời */
@@ -3954,7 +3989,7 @@ if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
 <script type="module">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-const APP_ID = "cafe", APP_VERSION = "2026-12-10-CF29";
+const APP_ID = "cafe", APP_VERSION = "2026-12-11-CF30";
 const FB = { apiKey:"AIzaSyA_kjQ-CdASRkf50Glz3kQajlkD5qGWC4k", authDomain:"so-no-cc57a.firebaseapp.com",
   projectId:"so-no-cc57a", storageBucket:"so-no-cc57a.firebasestorage.app",
   messagingSenderId:"571694791559", appId:"1:571694791559:web:8e409728a520e2d370b122" };
@@ -5395,7 +5430,7 @@ import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/
 import { getFirestore, doc, setDoc, writeBatch, onSnapshot, serverTimestamp, increment, Bytes } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 (function(){
 "use strict";
-const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-10-CF29", ver:"GTT3" };
+const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-11-CF30", ver:"GTT3" };
 if (window.__GTT__) return;
 const API = window.__GTT__ = { ver: GT.ver, app: GT.app };
 const PROJ = "so-no-cc57a";
