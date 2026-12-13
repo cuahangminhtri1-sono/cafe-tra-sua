@@ -714,7 +714,11 @@ function renderPin(){
     '<div class="muted sm" style="margin-top:4px">Nhập mã PIN nhân viên để bắt đầu</div>'+
     '<div class="pindots" id="pindots"></div>'+
     '<div class="keys" id="keys"></div>'+
-    '<div class="muted tiny" style="margin-top:14px">Chủ quán: 1234 · Thu ngân: 1111</div>'+
+    (function(){ /* [CF31] chỉ hiện PIN mặc định còn đang dùng — đổi rồi thì không in ra màn hình nữa */
+      const L=(st().staff||[]).filter(s=>s&&s.active), m=[];
+      if(!L.length||L.some(s=>s.role==='owner'&&String(s.pin)==='1234')) m.push('Chủ quán: 1234');
+      if(!L.length||L.some(s=>s.role==='cashier'&&String(s.pin)==='1111')) m.push('Thu ngân: 1111');
+      return m.length?'<div class="muted tiny" style="margin-top:14px">'+m.join(' · ')+'</div>':''; })()+
     (isAdm ? '<div class="muted tiny" style="margin-top:10px;color:var(--gold-l)">Bạn đang đăng nhập bằng tài khoản QUẢN TRỊ — bấm 👑 Khách phía trên để XEM khách thuê (duyệt đơn · gia hạn làm trong app Quản Trị).</div>' : '')+
     '</div></div>';
   const keys=$('#keys');
@@ -1335,10 +1339,48 @@ function orderDetail(id){
   openModal('Chi tiết đơn', body, foot);
 }
 function reprint(id){ const o=st().orders.find(x=>x.id===id); if(o) printReceipt(o,true); }
+/* [CF31] HUỶ ĐƠN ĐÃ THU TIỀN: chỉ Chủ quán / Quản lý tự huỷ. Thu ngân huỷ phải nhập PIN của Chủ quán hoặc Quản lý ngay tại máy.
+   Trước đây thu ngân tự huỷ được đơn tiền mặt ⇒ sổ quỹ tự ghi "chi hoàn tiền" ⇒ két khớp dù tiền đã ra ngoài.
+   PIN 1234 in sẵn trên màn hình đăng nhập nên KHÔNG dùng để duyệt — chủ phải đổi PIN trước. */
+const VOID_DUYET=['owner','manager'];
+function voidApprover(pin){
+  pin=String(pin||'');
+  const list=(st().staff||[]).filter(s=>s&&s.active&&VOID_DUYET.includes(s.role)&&String(s.pin)===pin);
+  if(!pin||!list.length) return {err:'Sai PIN, hoặc PIN này không phải của Chủ quán / Quản lý.'};
+  if(pin==='1234') return {err:'PIN 1234 là PIN mặc định (ai cũng biết) nên không dùng để duyệt huỷ. Chủ quán vào Nhân viên đổi PIN rồi duyệt lại.',macDinh:true};
+  return {u:list[0]};
+}
+const VK='cf_void_khoa';   /* đếm PIN duyệt sai (giữ qua tải lại trang): sai 5 lần liền ⇒ khoá duyệt huỷ 5 phút */
+function vkGet(){ try{ const o=JSON.parse(localStorage.getItem(VK)||'{}'); return (o&&typeof o==='object')?o:{}; }catch(e){ return {}; } }
+function vkSet(o){ try{ localStorage.setItem(VK,JSON.stringify(o)); }catch(e){} }
+function askVoidPin(o, onOk){
+  const k0=vkGet(); if(Number(k0.until)>Date.now()){ toast('Nhập sai PIN duyệt 5 lần — thử lại sau '+Math.ceil((Number(k0.until)-Date.now())/60000)+' phút','err'); return; }
+  openModal('🔐 Cần Chủ quán / Quản lý duyệt',
+    '<div style="font-size:14.5px;line-height:1.55">Huỷ đơn <b>'+esc(o.code)+'</b> ('+money(o.total)+') đã thu tiền. Nhờ Chủ quán hoặc Quản lý nhập PIN của họ để duyệt.</div>'+
+    '<label class="fld" data-ghi-che style="margin-top:10px">PIN Chủ quán / Quản lý<input id="_vpin" type="password" inputmode="numeric" autocomplete="off" maxlength="6"></label>'+
+    '<div id="_vperr" class="muted sm" style="color:#D9705F;margin-top:6px"></div>',
+    '<button class="btn ghost" onclick="A.close()">Huỷ</button><button class="btn dng" id="_vok">Duyệt huỷ</button>');
+  const go1=()=>{ const el=$('#_vpin'); if(!el) return; const r=voidApprover(el.value);
+    if(r.err){ el.value=''; const e2=$('#_vperr'); if(e2) e2.textContent=r.err;
+      if(!r.macDinh){ const k=vkGet(); k.n=(Number(k.n)||0)+1;
+        if(k.n>=5){ vkSet({n:0,until:Date.now()+5*60000}); closeModal(); toast('Sai PIN 5 lần — khoá duyệt huỷ 5 phút','err'); return; }
+        vkSet(k); }
+      return; }
+    vkSet({}); closeModal(); onOk(r.u); };
+  $('#_vok').onclick=go1;
+  const el=$('#_vpin'); if(el){ el.onkeydown=e=>{ if(e.key==='Enter') go1(); }; setTimeout(()=>{ try{ el.focus(); }catch(e){} },50); }
+}
 async function voidOrder(id){
   const S2=_store(); if(S2&&S2.ensureOrderMovements){ try{ await S2.ensureOrderMovements(id); }catch(e){} }
   const o=st().orders.find(x=>x.id===id); if(!o||o.status!=='paid') return;
+  if(!S.user) return;
+  if(!VOID_DUYET.includes(S.user.role)){ askVoidPin(o, ap=>doVoidOrder(o, ap)); return; }   /* [CF31] */
+  doVoidOrder(o, null);
+}
+function doVoidOrder(o, ap){
+  if(!o||o.status!=='paid') return;
   confirmBox('Huỷ đơn '+o.code+'? Hệ thống sẽ HOÀN KHO, thu hồi điểm & trừ doanh thu.',()=>{
+    if(o.status!=='paid') return;   /* [CF31] đã huỷ ở lần bấm khác */
     // hoàn kho
     st().stockMovements.filter(m=>m.refOrderId===o.id && m.type==='sale').forEach(m=>{
       const ing=ingById(m.ingredientId); if(ing){ ing.stock=(Number(ing.stock)||0)-m.qty; /* qty âm nên trừ = cộng lại */ }
@@ -1351,7 +1393,7 @@ async function voidOrder(id){
       if(o.method==='debt') cust.debt=Math.max(0,(Number(cust.debt)||0)-o.total); markDirty('customers'); }
     // sổ quỹ: nếu đã thu tiền mặt → ghi chi hoàn tiền
     if(o.method==='cash') addCash('expense','Hoàn tiền huỷ đơn',o.total,'Huỷ '+o.code,'cash',{silent:true,ref:o.id});
-    o.status='void'; o.voidReason='Huỷ sau thanh toán';
+    o.status='void'; o.voidReason='Huỷ sau thanh toán'+(ap?(' · '+(S.user&&S.user.name?S.user.name:'thu ngân')+' huỷ, '+(ap.name||'quản lý')+' duyệt'):'');   /* [CF31] */
     markDirty('ingredients'); markDirty('stockMovements'); markDirty('orders');
     closeModal(); toast('Đã huỷ đơn & hoàn kho','ok'); go('orders');
   });
@@ -2940,7 +2982,7 @@ const db = (function(){
 
 const ADMIN_EMAIL='cuahangminhtri1@gmail.com';
 let TRIAL_DAYS=14;   /* [BV5] số ngày dùng thử = billing/info.ngayThu do app Quản Trị đặt (trống ⇒ 14, y Quản Trị) */
-const APP_VER = "2026-12-11-CF30";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
+const APP_VER = "2026-12-13-CF31";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
 const RENEW_PRICE=10000;
 let BILLING=null, UID=null;
 const ST = window.__TS__;                 // cầu nối lõi (core.js)
@@ -2997,6 +3039,7 @@ function _admStat(L,a){
   function one(d,sfx){
     if(!d)return null;
     if(d.active===false)return{t:'🔒 Đã khoá'+sfx,c:'#D9705F'};
+    if(d.vinhVien===true)return{t:'✅ Đang dùng (vĩnh viễn)'+sfx,c:'#6FCBAC'};   /* [VV1] */
     if(d.paidUntil){
       var u=(d.paidUntil&&d.paidUntil.toDate)?d.paidUntil.toDate():new Date(d.paidUntil);
       if(isNaN(u))return null;
@@ -3004,7 +3047,7 @@ function _admStat(L,a){
       if(d.trial)return{t:'🎁 Dùng thử tới '+_dts(u)+sfx,c:'#E0C079'};
       return{t:'✅ Còn hạn tới '+_dts(u)+sfx,c:'#6FCBAC'};
     }
-    if(d.active===true)return{t:'✅ Đang dùng (vĩnh viễn)'+sfx,c:'#6FCBAC'};
+    if(d.active===true)return{t:'⚠️ Chưa có hạn — máy chủ đang chặn'+sfx,c:'#D9705F'};   /* [VV1] không hạn + không vinhVien ⇒ Rules chặn (trước đây hiện nhầm "vĩnh viễn") */
     return null;
   }
   var r=one(L,'');if(r)return r;
@@ -3122,6 +3165,7 @@ window.adminActivate=async function(uid,days){
   try{
     const data={active:true,trial:false,trialUsed:true,updatedAt:_SRV(),updatedBy:'admin'};
     data.paidUntil = days>0 ? new Date(Date.now()+days*86400000) : null;
+    data.vinhVien = !(days>0);   /* [VV1] Rules chỉ coi là vĩnh viễn khi vinhVien:true — trước đây ghi hạn trống mà thiếu cờ này ⇒ máy chủ chặn, khách mua vĩnh viễn bị khoá */
     await _SET(licRef(uid,MA_APP),data,{merge:true});
     await markReqDone(_pendingFor(uid,MA_APP));
     try{ await _ADD(_COLL('payments'),{uid:uid,email:_EMAILS[uid]||'',app:MA_APP,months:0,amount:0,note:days>0?(days+' ngày'):'vĩnh viễn',at:_SRV(),src:'tay'}); }catch(e){}
@@ -3989,7 +4033,7 @@ if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
 <script type="module">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-const APP_ID = "cafe", APP_VERSION = "2026-12-11-CF30";
+const APP_ID = "cafe", APP_VERSION = "2026-12-13-CF31";
 const FB = { apiKey:"AIzaSyA_kjQ-CdASRkf50Glz3kQajlkD5qGWC4k", authDomain:"so-no-cc57a.firebaseapp.com",
   projectId:"so-no-cc57a", storageBucket:"so-no-cc57a.firebasestorage.app",
   messagingSenderId:"571694791559", appId:"1:571694791559:web:8e409728a520e2d370b122" };
@@ -5430,7 +5474,7 @@ import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/
 import { getFirestore, doc, setDoc, writeBatch, onSnapshot, serverTimestamp, increment, Bytes } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 (function(){
 "use strict";
-const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-11-CF30", ver:"GTT3" };
+const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-13-CF31", ver:"GTT3" };
 if (window.__GTT__) return;
 const API = window.__GTT__ = { ver: GT.ver, app: GT.app };
 const PROJ = "so-no-cc57a";
