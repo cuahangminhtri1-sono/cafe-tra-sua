@@ -2982,7 +2982,7 @@ const db = (function(){
 
 const ADMIN_EMAIL='cuahangminhtri1@gmail.com';
 let TRIAL_DAYS=14;   /* [BV5] số ngày dùng thử = billing/info.ngayThu do app Quản Trị đặt (trống ⇒ 14, y Quản Trị) */
-const APP_VER = "2026-12-13-CF31";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
+const APP_VER = "2026-12-14-CF32";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
 const RENEW_PRICE=10000;
 let BILLING=null, UID=null;
 const ST = window.__TS__;                 // cầu nối lõi (core.js)
@@ -3713,10 +3713,27 @@ async function ensureOrderMovements(orderId){
   }catch(e){ console.error('mv-of-order',e); return false; }
 }
 /* Tab Lịch sử kho: lấy 200 dòng mới nhất (đúng 200 lượt đọc) */
+/* [CF32] BỚT LƯỢT ĐỌC tab Lịch sử kho: trước đây MỖI lần vẽ lại (kể cả khi máy khác bán) đều đọc lại 200 dòng.
+   Nay sau lần lấy đủ đầu tiên, chỉ ĐẾM trên máy chủ số dòng từ mốc dòng thứ 200 trở lên (≈1 lượt đọc):
+   bằng đúng số dòng máy đang có -> 200 dòng mới nhất đã đủ, khỏi đọc lại; lệch / lỗi -> đọc lại 200 dòng như cũ. */
+let _mvLatestOk=false;
+async function _mvDu(){
+  const p=_parts.stockMovements; if(!p) return false;
+  const m=new Map(); ['extra','win','open'].forEach(k=>{ if(p[k]) p[k].forEach((v,id)=>m.set(id,v)); });
+  const ts=Array.from(m.values()).map(d=>d&&d.ts).filter(t=>typeof t==='number'&&isFinite(t)).sort((a,b)=>b-a);
+  const T=ts.length>=200?ts[199]:null;
+  const mine=T===null?ts.length:ts.filter(t=>t>=T).length;
+  const fs=await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
+  const q=T===null?cpath('stockMovements'):query(cpath('stockMovements'), where('ts','>=',T));
+  const c=Number((await fs.getCountFromServer(q)).data().count);
+  return c===mine;
+}
 async function ensureLatestMovements(){
   if(!UID) return false;
+  if(_mvLatestOk){ try{ if(await _mvDu()) return false; }catch(e){} }
   try{
     const qs=await getDocs(query(cpath('stockMovements'), orderBy('ts','desc'), limit(200)));
+    _mvLatestOk=!!(qs.metadata && qs.metadata.fromCache===false);
     if(qs.empty) return false;
     const p=_parts.stockMovements; let added=0;
     docsOf(qs).forEach(d=>{ const k=String(d.id); if(!p.extra.has(k)&&!p.win.has(k)){ p.extra.set(k,d); added++; } });
@@ -4033,7 +4050,7 @@ if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
 <script type="module">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-const APP_ID = "cafe", APP_VERSION = "2026-12-13-CF31";
+const APP_ID = "cafe", APP_VERSION = "2026-12-14-CF32";
 const FB = { apiKey:"AIzaSyA_kjQ-CdASRkf50Glz3kQajlkD5qGWC4k", authDomain:"so-no-cc57a.firebaseapp.com",
   projectId:"so-no-cc57a", storageBucket:"so-no-cc57a.firebasestorage.app",
   messagingSenderId:"571694791559", appId:"1:571694791559:web:8e409728a520e2d370b122" };
@@ -5474,7 +5491,7 @@ import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/
 import { getFirestore, doc, setDoc, writeBatch, onSnapshot, serverTimestamp, increment, Bytes } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 (function(){
 "use strict";
-const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-13-CF31", ver:"GTT3" };
+const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-14-CF32", ver:"GTT3" };
 if (window.__GTT__) return;
 const API = window.__GTT__ = { ver: GT.ver, app: GT.app };
 const PROJ = "so-no-cc57a";
