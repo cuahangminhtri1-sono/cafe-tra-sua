@@ -545,6 +545,11 @@ function reconcile(sh){
   return { expected, variance };
 }
 // Mã đơn duy nhất
+/* [CF33] MÃ ĐƠN: lấy từ khối số máy chủ cấp riêng cho máy này (không trùng máy khác); hết khối mà mất mạng ⇒ mã có đuôi máy. */
+function layMaDon(now){ try{ if(window.__STORE__&&window.__STORE__.layMa){ const c=window.__STORE__.layMa(new Date(now)); if(c) return c; } }catch(e){}
+  st().meta.orderSeq=(st().meta.orderSeq||0)+1; markDirty('meta'); return genCode(st().meta.orderSeq, new Date(now)); }
+function xemMaDon(now){ try{ if(window.__STORE__&&window.__STORE__.xemMa){ const c=window.__STORE__.xemMa(new Date(now)); if(c) return c; } }catch(e){}
+  return genCode((st().meta.orderSeq||0)+1, new Date(now)); }
 function genCode(seq, d){
   d = d||new Date();
   return 'HD' + String(d.getFullYear()).slice(2) + pad(d.getMonth()+1) + pad(d.getDate()) + '-' + pad(seq,4);
@@ -1076,6 +1081,7 @@ function setDiscount(){
 /* --- lưu đơn mở (gửi bếp) --- */
 function saveOpen(){
   if(!cart.lines.length) return;
+  if(cfDonDaDoi()) return;   /* [CF33] */
   if(cart.type==='dinein' && !cart.tableId){ toast('Chọn bàn trước','warn'); pickTable(); return; }
   const now=Date.now();
   let order = cart.editingOrderId ? st().orders.find(o=>o.id===cart.editingOrderId) : null;
@@ -1093,6 +1099,27 @@ function saveOpen(){
   toast(hadTable?'Đã lưu bàn & gửi bếp':'💾 Đã giữ đơn — thanh toán trong mục Đơn hàng','ok',2200);
   cart=newCart(); renderCartPanel(); renderNav(); go(hadTable?'tables':'orders');
 }
+/* [CF33] ĐƠN ĐÃ ĐỔI Ở MÁY KHÁC. Giỏ nạp từ một đơn đang mở (Thêm món / Thanh toán) nhớ "chữ ký" của đơn lúc nạp.
+   Trước khi Lưu hay Thu tiền: đơn đã được máy khác thanh toán/huỷ ⇒ chặn (trước đây Lưu làm đơn đã thu "mở" lại, Thu lần nữa ⇒
+   doanh thu, sổ quỹ, kho, điểm bị tính 2 lần); máy khác vừa thêm/bớt món ⇒ chặn, mời nạp bản mới (trước đây máy lưu sau xoá món
+   máy kia vừa thêm ⇒ thu thiếu tiền). Chỉ phát hiện được khi máy này đã nhận dữ liệu mới (có mạng). */
+function cfSigStr(v){ if(v===undefined||v===null||typeof v!=='object') return JSON.stringify(v===undefined?null:v);
+  if(Array.isArray(v)) return '['+v.map(cfSigStr).join(',')+']';
+  return '{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+cfSigStr(v[k])).join(',')+'}'; }
+function cfOrderSig(o){ return o?cfSigStr({s:o.status,i:o.items||[],t:o.total,c:o.customerId||null,d:o.discount||null}):''; }
+function cfDonDaDoi(){
+  if(!cart.editingOrderId) return false;
+  const o=st().orders.find(x=>x.id===cart.editingOrderId);
+  if(o && o.status==='open' && (cart.baseSig==null || cfOrderSig(o)===cart.baseSig)) return false;
+  closeModal();
+  if(!o || o.status!=='open'){
+    cart=newCart(); renderCartPanel(); renderNav();
+    toast('⛔ Đơn này đã được thanh toán hoặc huỷ ở máy khác — không lưu, không thu lần nữa','warn',4200); return true; }
+  confirmBox('Đơn này vừa được máy khác sửa (nay có '+o.items.reduce((a,l)=>a+(Number(l.qty)||0),0)+' món, tổng '+money(o.total)+'). Chưa lưu gì để không xoá món của máy kia. Bấm "Nạp bản mới" rồi thêm lại món bạn vừa thêm.',
+    ()=>{ cart.lines=o.items.map(l=>({...l})); cart.customerId=o.customerId||null; cart.discount=o.discount||{type:'amount',value:0};
+      cart.baseSig=cfOrderSig(o); renderCartPanel(); renderNav(); go('pos'); }, 'Nạp bản mới', false);
+  return true;
+}
 function orderInput(){ const s=st().settings; return {lines:cart.lines,discount:cart.discount,redeemAmount:redeemAmount(),vatEnabled:s.vatEnabled,vatPct:s.vatPct,rounding:s.rounding}; }
 function snapshotOrder(id,code,ts,calc,status){
   const s=st().settings;
@@ -1106,6 +1133,7 @@ function snapshotOrder(id,code,ts,calc,status){
 /* --- thanh toán --- */
 function pay(){
   if(!cart.lines.length) return;
+  if(cfDonDaDoi()) return;   /* [CF33] */
   if(!S.shift){ confirmBox('Chưa mở ca. Mở ca ngay để bắt đầu bán?',()=>openShift(),'Mở ca',false); return; }
   if(cart.type==='dinein' && !cart.tableId){ toast('Chọn bàn','warn'); pickTable(); return; }
   const s=st().settings;
@@ -1139,6 +1167,7 @@ function pay(){
   $('#_payok').onclick=()=>finalizePay();
 }
 function finalizePay(){
+  if(cfDonDaDoi()) return;   /* [CF33] máy khác vừa thu/huỷ/sửa đơn này trong lúc đang mở bảng thanh toán */
   const s=st().settings;
   const m=($('#modalRoot [data-m].on')||{}).dataset?.m||'cash';
   const cust=cart.customerId?customerById(cart.customerId):null;
@@ -1155,15 +1184,14 @@ function finalizePay(){
   let cogs=0; ded.movements.forEach(mv=>{ const ing=ingById(mv.ingredientId); if(ing) cogs+=mv.qty*(Number(ing.cost)||0); });
   // đơn
   let order = cart.editingOrderId? st().orders.find(o=>o.id===cart.editingOrderId):null;
-  st().meta.orderSeq=(st().meta.orderSeq||0)+1;
-  const code=genCode(st().meta.orderSeq, new Date(now));
+  const code=layMaDon(now);   /* [CF33] mã không trùng giữa các máy */
   const base=snapshotOrder(order?order.id:uid('o'), code, now, calc, 'paid');
   base.method=m; base.paid= m==='debt'?0:calc.total; base.given=given; base.change=Math.max(0,given-calc.total);
   base.cogs=Math.round(cogs); base.redeemPoints=redeem;
   base.pointsEarned= m==='debt'?0:pointsEarned(calc.total, s.ratePer);
   if(order&&order.kdsLines&&order.kdsLines.length===base.items.length){ base.kdsLines=order.kdsLines; base.kdsDone=order.kdsDone||null; }
   if(order) Object.assign(order, base); else { order=base; st().orders.push(order); }
-  markDirty('orders'); markDirty('meta');
+  markDirty('orders');
   // trừ kho + ghi movement
   applyDeduction(order, ded);
   // khách hàng: điểm, chi tiêu, nợ
@@ -1239,10 +1267,10 @@ function tableTap(id){
 function openTableOrder(id){
   const t=tableById(id); const o=st().orders.find(x=>x.id===t.currentOrderId); if(!o) return;
   cart=newCart(); cart.type='dinein'; cart.tableId=id; cart.editingOrderId=o.id; cart.customerId=o.customerId; cart.discount=o.discount||{type:'amount',value:0};
-  cart.lines=o.items.map(l=>({...l})); closeModal(); go('pos');
+  cart.lines=o.items.map(l=>({...l})); cart.baseSig=cfOrderSig(o); closeModal(); go('pos');   /* [CF33] */
 }
 function payTable(id){ const t=tableById(id); const o=st().orders.find(x=>x.id===t.currentOrderId); if(!o) return;
-  cart=newCart(); cart.type='dinein'; cart.tableId=id; cart.editingOrderId=o.id; cart.customerId=o.customerId; cart.discount=o.discount||{type:'amount',value:0}; cart.lines=o.items.map(l=>({...l}));
+  cart=newCart(); cart.type='dinein'; cart.tableId=id; cart.editingOrderId=o.id; cart.customerId=o.customerId; cart.discount=o.discount||{type:'amount',value:0}; cart.lines=o.items.map(l=>({...l})); cart.baseSig=cfOrderSig(o);   /* [CF33] */
   closeModal(); pay(); }
 function moveTable(id){
   const t=tableById(id);
@@ -2026,7 +2054,7 @@ function buildKitchenHTML(o){ const w=st().settings.paperWidth;
 }
 function payQRHtml(total){ const s=st().settings;
   if(!s.bankBin||!s.bankAcc) return '<div class="muted sm" style="margin:6px 0 10px">💳 Chưa cấu hình STK nhận tiền — vào Cài đặt → 💳 Thanh toán QR.</div>';
-  const info=(deaccent(s.shopName||'CAFE').replace(/[^A-Za-z0-9 ]/g,'').slice(0,18)+' '+genCode((st().meta.orderSeq||0)+1,new Date())).trim();
+  const info=(deaccent(s.shopName||'CAFE').replace(/[^A-Za-z0-9 ]/g,'').slice(0,18)+' '+xemMaDon(Date.now())).trim();   /* [CF33] */
   const u='https://img.vietqr.io/image/'+s.bankBin+'-'+s.bankAcc+'-compact2.png?amount='+Math.round(total)+'&addInfo='+encodeURIComponent(info)+'&accountName='+encodeURIComponent(s.bankAccName||'');
   return '<div class="optgrp"><div class="lbl">Khách quét QR chuyển khoản</div><div style="background:#fff;border-radius:12px;padding:10px;text-align:center"><img src="'+u+'" alt="QR" style="max-width:200px;width:100%" onerror="this.parentElement.innerHTML=\'<div style=color:#a33;font-size:12px;padding:14px>Không tải được QR — kiểm tra mạng</div>\'"><div style="color:#444;font-size:11px;margin-top:4px">'+esc(s.bankAccName||'')+' · '+esc(s.bankAcc)+' — tiền &amp; nội dung điền sẵn</div></div></div>';
 }
@@ -2830,7 +2858,7 @@ function doMerge(fromId,toId){
 }
 function payOpen(id){ const o=st().orders.find(x=>x.id===id); if(!o||o.status!=='open') return;
   cart=newCart(); cart.type=o.type||'takeaway'; cart.tableId=o.tableId||null; cart.editingOrderId=o.id;
-  cart.customerId=o.customerId||null; cart.discount=o.discount||{type:'amount',value:0}; cart.lines=o.items.map(l=>({...l}));
+  cart.customerId=o.customerId||null; cart.discount=o.discount||{type:'amount',value:0}; cart.lines=o.items.map(l=>({...l})); cart.baseSig=cfOrderSig(o);   /* [CF33] */
   closeModal(); pay(); }
 
 /* ---- Tem ly ---- */
@@ -2956,7 +2984,7 @@ import { getAuth, initializeAuth, indexedDBLocalPersistence, browserLocalPersist
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, CACHE_SIZE_UNLIMITED,
   collection, doc, addDoc, setDoc, getDoc, getDocs, deleteDoc, onSnapshot, serverTimestamp, writeBatch, increment,
-  query, where, orderBy, limit, collectionGroup, deleteField, FieldPath }
+  query, where, orderBy, limit, collectionGroup, deleteField, FieldPath, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -2982,7 +3010,7 @@ const db = (function(){
 
 const ADMIN_EMAIL='cuahangminhtri1@gmail.com';
 let TRIAL_DAYS=14;   /* [BV5] số ngày dùng thử = billing/info.ngayThu do app Quản Trị đặt (trống ⇒ 14, y Quản Trị) */
-const APP_VER = "2026-12-14-CF32";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
+const APP_VER = "2026-12-15-CF33";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
 const RENEW_PRICE=10000;
 let BILLING=null, UID=null;
 const ST = window.__TS__;                 // cầu nối lõi (core.js)
@@ -3742,11 +3770,55 @@ async function ensureLatestMovements(){
   }catch(e){ console.error('mv-latest',e); return false; }
 }
 
+/* [CF33] MÃ ĐƠN KHÔNG TRÙNG GIỮA CÁC MÁY. Trước đây mỗi máy tự lấy số kế (orderSeq + 1) ⇒ 2 máy bán cùng lúc (hoặc 1 máy
+   mất mạng) ra CÙNG mã đơn. Nay máy giữ trước một khối 30 số bằng giao dịch trên máy chủ (đọc 1 lượt mỗi 30 đơn), tự giữ
+   khối mới khi còn < 5 số. Chưa có khối (mất mạng từ đầu) ⇒ mã có đuôi 3 ký tự riêng của máy, vẫn không trùng.
+   Khối lưu trong máy (localStorage) theo tài khoản. Máy chạy bản cũ lấy số SAU khối đã giữ ⇒ không đụng khối. */
+const MA_KHOI=30;
+let _maDang=false;
+function _maKey(){ return 'cf_ma_khoi_'+UID; }
+function _maDoc(){ try{ return JSON.parse(localStorage.getItem(_maKey())||'null')||{}; }catch(e){ return {}; } }
+function _maGhi(k){ try{ localStorage.setItem(_maKey(),JSON.stringify(k)); }catch(e){} }
+function _maDuoi(){ let t=null; try{ t=localStorage.getItem('cf_may_duoi'); }catch(e){}
+  if(!t||!/^[A-Z2-9]{3}$/.test(t)){ const a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; t=''; for(let i=0;i<3;i++) t+=a.charAt(Math.floor(Math.random()*a.length));
+    try{ localStorage.setItem('cf_may_duoi',t); }catch(e){} } return t; }
+function _maConLai(k){ return (k.ke>0&&k.ke<=k.den?(k.den-k.ke+1):0)+(k.sau&&k.sau.ke<=k.sau.den?(k.sau.den-k.sau.ke+1):0); }
+async function giuKhoiMa(){
+  if(!UID||_maDang) return; if(_maConLai(_maDoc())>=5) return; if(typeof navigator!=='undefined'&&navigator.onLine===false) return;
+  _maDang=true; const uidLuc=UID;
+  try{
+    /* Đếm ở tài liệu riêng cafe_config/ma_don (không app nào khác ghi; Khôi phục/Reset kéo orderSeq lùi cũng không làm số đã cấp bị cấp lại).
+       Đồng thời đẩy orderSeq lên để máy còn chạy bản cũ lấy số sau khối này. */
+    const ref=dpathSingle('meta'), refMa=dpathSingle('ma_don');
+    const cur=await runTransaction(db, async tx=>{ const sn=await tx.get(ref), sm=await tx.get(refMa);
+      const c=Math.max(Number(sn.exists()?sn.data().orderSeq:0)||0, Number(sm.exists()?sm.data().daCap:0)||0);
+      tx.set(refMa,{daCap:c+MA_KHOI},{merge:true}); tx.set(ref,{orderSeq:c+MA_KHOI},{merge:true}); return c; });
+    if(UID!==uidLuc) return;
+    const k=_maDoc(), moi={ke:cur+1,den:cur+MA_KHOI};
+    if(k.ke>0&&k.ke<=k.den){ k.sau=moi; _maGhi(k); } else { _maGhi(Object.assign({fb:k.fb||0},moi)); }
+  }catch(e){ console.warn('[CF33] giữ khối mã đơn:',e&&(e.code||e.message)); }
+  finally{ _maDang=false; }
+}
+function _maTinh(d,dung){
+  const k=_maDoc();
+  if(!(k.ke>0&&k.ke<=k.den) && k.sau && k.sau.ke<=k.sau.den){ k.ke=k.sau.ke; k.den=k.sau.den; delete k.sau; }
+  let ma;
+  if(k.ke>0&&k.ke<=k.den){ ma=genCode(k.ke,d); if(dung) k.ke++; }
+  else { const m=(ST.state&&ST.state.meta)||{}; const n=Math.max(Number(m.orderSeq)||0, Number(k.fb)||0)+1;
+    ma=genCode(n,d)+'-'+_maDuoi(); if(dung) k.fb=n; }
+  if(dung){ _maGhi(k); if(_maConLai(k)<5) setTimeout(giuKhoiMa,50); }
+  return ma;
+}
+function layMa(d){ if(!UID) return null; return _maTinh(d||new Date(),true); }
+function xemMa(d){ if(!UID) return null; return _maTinh(d||new Date(),false); }
+window.addEventListener('online',()=>{ setTimeout(giuKhoiMa,1500); });
+
 /* STORE public (core.js gọi qua window.__STORE__) */
 window.__STORE__ = {
   markDirty, flush,
   ensureRange, ensureOrderMovements, ensureLatestMovements,
-  async load(){ if(!UID){ ST.state = ST.freshSeed?ST.freshSeed():ST.seed(); return; } await initialLoad(); attachListeners(); _ready=true; }
+  layMa, xemMa,   /* [CF33] */
+  async load(){ if(!UID){ ST.state = ST.freshSeed?ST.freshSeed():ST.seed(); return; } await initialLoad(); attachListeners(); _ready=true; setTimeout(giuKhoiMa,800); }
 };
 
 /* ============ Tự cập nhật an toàn (ETag/Last-Modified) + badge mạng ============ */
@@ -4050,7 +4122,7 @@ if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
 <script type="module">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-const APP_ID = "cafe", APP_VERSION = "2026-12-14-CF32";
+const APP_ID = "cafe", APP_VERSION = "2026-12-15-CF33";
 const FB = { apiKey:"AIzaSyA_kjQ-CdASRkf50Glz3kQajlkD5qGWC4k", authDomain:"so-no-cc57a.firebaseapp.com",
   projectId:"so-no-cc57a", storageBucket:"so-no-cc57a.firebasestorage.app",
   messagingSenderId:"571694791559", appId:"1:571694791559:web:8e409728a520e2d370b122" };
@@ -5491,7 +5563,7 @@ import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/
 import { getFirestore, doc, setDoc, writeBatch, onSnapshot, serverTimestamp, increment, Bytes } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 (function(){
 "use strict";
-const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-14-CF32", ver:"GTT3" };
+const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-15-CF33", ver:"GTT3" };
 if (window.__GTT__) return;
 const API = window.__GTT__ = { ver: GT.ver, app: GT.app };
 const PROJ = "so-no-cc57a";
