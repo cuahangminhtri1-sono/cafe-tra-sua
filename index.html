@@ -343,7 +343,7 @@ table.tb tr:last-child td{border-bottom:0}
 
 <!-- ============ 1. ĐĂNG NHẬP ============ -->
 <div id="auth-screen">
-  <div style="position:absolute;top:10px;right:12px;font:700 11px/1 monospace;color:#C9A24B;letter-spacing:.5px">v2026.12.10-C</div>
+  <div style="position:absolute;top:10px;right:12px;font:700 11px/1 monospace;color:#C9A24B;letter-spacing:.5px">v2026.12.16-CF34</div>
   <div class="auth-card">
     <div class="auth-logo">🧋</div>
     <h1>Quản Lý Cafe · Trà Sữa</h1>
@@ -2926,7 +2926,7 @@ function paySupDebt(id){ const sp=st().suppliers.find(x=>x.id===id); if(!sp) ret
     markDirty('suppliers'); closeModal(); renderInvBody(); toast('Đã trả '+money(v),'ok'); }; }
 
 /* ---- Sinh nhật hôm nay ---- */
-function birthdayToday(){ const md=new Date().toISOString().slice(5,10);
+function birthdayToday(){ const _d=new Date(), md=String(_d.getMonth()+1).padStart(2,'0')+'-'+String(_d.getDate()).padStart(2,'0');   /* [CF34] ngày theo giờ VN */
   return st().customers.filter(c=>c.birthday&&String(c.birthday).slice(5,10)===md); }
 
 window.A = {
@@ -3010,7 +3010,7 @@ const db = (function(){
 
 const ADMIN_EMAIL='cuahangminhtri1@gmail.com';
 let TRIAL_DAYS=14;   /* [BV5] số ngày dùng thử = billing/info.ngayThu do app Quản Trị đặt (trống ⇒ 14, y Quản Trị) */
-const APP_VER = "2026-12-15-CF33";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
+const APP_VER = "2026-12-16-CF34";   /* [BV5] số bản — app Quản Trị (Trạm phát hành) đọc dòng này */
 const RENEW_PRICE=10000;
 let BILLING=null, UID=null;
 const ST = window.__TS__;                 // cầu nối lõi (core.js)
@@ -4122,7 +4122,7 @@ if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
 <script type="module">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, collection, addDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-const APP_ID = "cafe", APP_VERSION = "2026-12-15-CF33";
+const APP_ID = "cafe", APP_VERSION = "2026-12-16-CF34";
 const FB = { apiKey:"AIzaSyA_kjQ-CdASRkf50Glz3kQajlkD5qGWC4k", authDomain:"so-no-cc57a.firebaseapp.com",
   projectId:"so-no-cc57a", storageBucket:"so-no-cc57a.firebasestorage.app",
   messagingSenderId:"571694791559", appId:"1:571694791559:web:8e409728a520e2d370b122" };
@@ -5563,7 +5563,7 @@ import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/
 import { getFirestore, doc, setDoc, writeBatch, onSnapshot, serverTimestamp, increment, Bytes } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 (function(){
 "use strict";
-const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-15-CF33", ver:"GTT3" };
+const GT = { app:"cafe", fbTen:"cafe", buildMac:"2026-12-16-CF34", ver:"GTT3" };
 if (window.__GTT__) return;
 const API = window.__GTT__ = { ver: GT.ver, app: GT.app };
 const PROJ = "so-no-cc57a";
